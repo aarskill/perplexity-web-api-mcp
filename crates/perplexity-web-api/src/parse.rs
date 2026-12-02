@@ -64,7 +64,57 @@ fn extract_answer_and_web_results(
     if let Some(result) = extract_from_final_step(content) {
         return result;
     }
-    (extract_string(content, "answer"), Vec::new())
+    if let Some(answer) = extract_string(content, "answer") {
+        return (Some(answer), Vec::new());
+    }
+    (extract_from_blocks(content), Vec::new())
+}
+
+/// Extracts the answer text from the block-based ("workflow") reply format.
+///
+/// Looks in `blocks[].workflow_block.steps[].items[]` for the last item with
+/// `type == "WORKFLOW_ITEM_TEXT"` and `payload.text_payload.variant == "answer"`
+/// and returns its `text` (or the joined `chunks` while still streaming).
+/// Diff events (`diff_block`) carry no `workflow_block` and yield `None`.
+fn extract_from_blocks(content: &Map<String, Value>) -> Option<String> {
+    let blocks = content.get("blocks")?.as_array()?;
+    let mut answer = None;
+    for step in blocks
+        .iter()
+        .filter_map(|b| b.get("workflow_block")?.get("steps")?.as_array())
+        .flatten()
+    {
+        let Some(items) = step.get("items").and_then(Value::as_array) else {
+            continue;
+        };
+        for item in items {
+            if item.get("type").and_then(Value::as_str) != Some("WORKFLOW_ITEM_TEXT") {
+                continue;
+            }
+            let Some(text_payload) = item.pointer("/payload/text_payload") else {
+                continue;
+            };
+            if text_payload.get("variant").and_then(Value::as_str) != Some("answer") {
+                continue;
+            }
+            let text = text_payload
+                .get("text")
+                .and_then(Value::as_str)
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned)
+                .or_else(|| {
+                    text_payload
+                        .get("chunks")
+                        .and_then(Value::as_array)
+                        .map(|c| c.iter().filter_map(Value::as_str).collect::<String>())
+                        .filter(|t| !t.is_empty())
+                });
+            if text.is_some() {
+                answer = text;
+            }
+        }
+    }
+    answer
 }
 
 /// Deserializes the "text" steps array and pulls answer + web_results from the
@@ -220,5 +270,69 @@ mod tests {
     fn test_parse_invalid_json() {
         let result = parse_sse_event("not json");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_parse_blocks_full_message() {
+        let json = serde_json::json!({
+            "backend_uuid": "00000000-0000-0000-0000-000000000000",
+            "status": "COMPLETED",
+            "message_mode": "FULL",
+            "final": true,
+            "final_sse_message": true,
+            "blocks": [
+                {
+                    "intended_usage": "workflow_root",
+                    "workflow_block": {
+                        "status": "WORKFLOW_COMPLETED",
+                        "steps": [
+                            { "items": [ { "type": "WORKFLOW_ITEM_WIDGET", "payload": {} } ] },
+                            { "items": [ { "type": "WORKFLOW_ITEM_QUERIES", "payload": {} } ] },
+                            { "items": [ {
+                                "type": "WORKFLOW_ITEM_TEXT",
+                                "payload": { "text_payload": {
+                                    "text": "4",
+                                    "chunks": ["4"],
+                                    "variant": "answer",
+                                    "is_streaming": false
+                                } }
+                            } ] }
+                        ]
+                    }
+                },
+                { "intended_usage": "pending_followups", "pending_followups_block": { "followups": [] } }
+            ]
+        });
+        let event = parse_sse_event(&json.to_string()).unwrap();
+
+        assert_eq!(event.answer, Some("4".to_string()));
+        assert!(event.web_results.is_empty());
+        assert_eq!(
+            event.backend_uuid,
+            Some("00000000-0000-0000-0000-000000000000".to_string())
+        );
+    }
+
+    #[test]
+    fn test_parse_blocks_diff_only_event_yields_none() {
+        let json = serde_json::json!({
+            "backend_uuid": "00000000-0000-0000-0000-000000000000",
+            "message_mode": "STREAMING",
+            "blocks": [ {
+                "intended_usage": "workflow_root",
+                "diff_block": {
+                    "field": "workflow_block",
+                    "patches": [ {
+                        "op": "add",
+                        "path": "/steps/2/items/0/payload/text_payload/chunks/1",
+                        "value": "4"
+                    } ]
+                }
+            } ]
+        });
+        let event = parse_sse_event(&json.to_string()).unwrap();
+
+        assert_eq!(event.answer, None);
+        assert!(event.web_results.is_empty());
     }
 }
