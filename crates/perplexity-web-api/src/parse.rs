@@ -67,10 +67,13 @@ fn extract_answer_and_web_results(
     if let Some(answer) = extract_string(content, "answer") {
         return (Some(answer), Vec::new());
     }
-    (extract_from_blocks(content), Vec::new())
+    (extract_from_blocks(content), extract_web_results_from_blocks(content))
 }
 
-/// Extracts the answer text from the block-based ("workflow") reply format.
+/// Extracts the answer text from the block-based reply formats.
+///
+/// First tries `blocks[]` with `intended_usage == "ask_text"`: `markdown_block.answer`,
+/// else the joined `markdown_block.chunks`. Then falls back to the "workflow" format below.
 ///
 /// Looks in `blocks[].workflow_block.steps[].items[]` for the last item with
 /// `type == "WORKFLOW_ITEM_TEXT"` and `payload.text_payload.variant == "answer"`
@@ -78,6 +81,25 @@ fn extract_answer_and_web_results(
 /// Diff events (`diff_block`) carry no `workflow_block` and yield `None`.
 fn extract_from_blocks(content: &Map<String, Value>) -> Option<String> {
     let blocks = content.get("blocks")?.as_array()?;
+    if let Some(answer) = blocks
+        .iter()
+        .filter(|b| b.get("intended_usage").and_then(Value::as_str) == Some("ask_text"))
+        .find_map(|b| {
+            let md = b.get("markdown_block")?;
+            md.get("answer")
+                .and_then(Value::as_str)
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned)
+                .or_else(|| {
+                    md.get("chunks")
+                        .and_then(Value::as_array)
+                        .map(|c| c.iter().filter_map(Value::as_str).collect::<String>())
+                        .filter(|t| !t.is_empty())
+                })
+        })
+    {
+        return Some(answer);
+    }
     let mut answer = None;
     for step in blocks
         .iter()
@@ -131,6 +153,28 @@ fn extract_from_final_step(
 
     let data: FinalAnswerData = serde_json::from_str(&answer_json).ok()?;
     Some((data.answer, data.web_results))
+}
+
+/// Extracts sources from `blocks[]` with `intended_usage == "web_results"`
+/// (`web_result_block.web_results[]`). Absent block or array yields an empty Vec.
+fn extract_web_results_from_blocks(content: &Map<String, Value>) -> Vec<SearchWebResult> {
+    let Some(blocks) = content.get("blocks").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    blocks
+        .iter()
+        .filter(|b| b.get("intended_usage").and_then(Value::as_str) == Some("web_results"))
+        .filter_map(|b| b.get("web_result_block")?.get("web_results")?.as_array())
+        .flatten()
+        .filter_map(|item| {
+            let text = |key: &str| item.get(key).and_then(Value::as_str).map(str::to_owned);
+            Some(SearchWebResult {
+                name: text("name").unwrap_or_default(),
+                url: text("url")?,
+                snippet: text("snippet").unwrap_or_default(),
+            })
+        })
+        .collect()
 }
 
 /// Extracts a string value from the content map.
@@ -329,6 +373,69 @@ mod tests {
                     } ]
                 }
             } ]
+        });
+        let event = parse_sse_event(&json.to_string()).unwrap();
+
+        assert_eq!(event.answer, None);
+        assert!(event.web_results.is_empty());
+    }
+
+    #[test]
+    fn test_parse_markdown_block_full_message_with_web_results() {
+        let json = serde_json::json!({
+            "backend_uuid": "00000000-0000-0000-0000-000000000000",
+            "status": "COMPLETED",
+            "message_mode": "FULL",
+            "final": true,
+            "final_sse_message": true,
+            "blocks": [
+                {
+                    "intended_usage": "ask_text",
+                    "markdown_block": { "answer": "4", "chunks": ["4"], "progress": "DONE" }
+                },
+                {
+                    "intended_usage": "web_results",
+                    "web_result_block": { "progress": "DONE", "web_results": [
+                        { "name": "Example", "url": "https://example.com/a", "snippet": "Snippet text", "timestamp": "X" }
+                    ] }
+                }
+            ]
+        });
+        let event = parse_sse_event(&json.to_string()).unwrap();
+
+        assert_eq!(event.answer, Some("4".to_string()));
+        assert_eq!(event.web_results.len(), 1);
+        assert_eq!(event.web_results[0].name, "Example");
+        assert_eq!(event.web_results[0].url, "https://example.com/a");
+        assert_eq!(event.web_results[0].snippet, "Snippet text");
+        assert_eq!(
+            event.backend_uuid,
+            Some("00000000-0000-0000-0000-000000000000".to_string())
+        );
+    }
+
+    #[test]
+    fn test_parse_markdown_block_chunks_without_answer() {
+        let json = serde_json::json!({
+            "backend_uuid": "00000000-0000-0000-0000-000000000000",
+            "blocks": [ {
+                "intended_usage": "ask_text",
+                "markdown_block": { "chunks": ["2+2 ", "= 4"], "progress": "IN_PROGRESS" }
+            } ]
+        });
+        let event = parse_sse_event(&json.to_string()).unwrap();
+
+        assert_eq!(event.answer, Some("2+2 = 4".to_string()));
+        assert!(event.web_results.is_empty());
+    }
+
+    #[test]
+    fn test_parse_streaming_message_without_blocks() {
+        let json = serde_json::json!({
+            "backend_uuid": "00000000-0000-0000-0000-000000000000",
+            "message_mode": "STREAMING",
+            "status": "PENDING",
+            "text_completed": false
         });
         let event = parse_sse_event(&json.to_string()).unwrap();
 
