@@ -1,0 +1,55 @@
+name: Build Windows binary (fork)
+
+# Manual only. Builds perplexity-web-api-mcp.exe from THIS repository's source with the
+# streamable-http feature (stdio is the default transport; HTTP is chosen via MCP_TRANSPORT).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain (>= 1.91 required by the workspace)
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Build tools for BoringSSL (NASM, Ninja; CMake and LLVM ship with the runner image)
+        shell: pwsh
+        run: |
+          choco install nasm ninja -y --no-progress
+          $nasm = "C:\Program Files\NASM"
+          if (Test-Path $nasm) { echo $nasm | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8 }
+          echo "CMAKE_GENERATOR=Ninja" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          echo "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build (release, locked dependencies)
+        shell: pwsh
+        run: cargo build --release --locked --bin perplexity-web-api-mcp --features streamable-http
+
+      - name: Smoke test and checksum
+        shell: pwsh
+        run: |
+          $exe = "target\release\perplexity-web-api-mcp.exe"
+          if (-not (Test-Path $exe)) { throw "binary missing" }
+          (Get-Item $exe).Length
+          $h = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          "sha256: $h"
+          "$h  perplexity-web-api-mcp.exe" | Out-File -Encoding ascii target\release\SHA256SUM.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: perplexity-web-api-mcp-windows-x64
+          path: |
+            target/release/perplexity-web-api-mcp.exe
+            target/release/SHA256SUM.txt
+          if-no-files-found: error
+          retention-days: 14
