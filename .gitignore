@@ -2,3 +2,8 @@
 /.build-tools
 .cursor
 .DS_Store
+
+# local secrets: never commit
+.env
+.env.*
+*.local
