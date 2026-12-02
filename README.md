@@ -1,5 +1,7 @@
 # Perplexity Web API MCP Server
 
+> **Fork notice.** This is a personal fork of [mishamyrt/perplexity-web-api-mcp](https://github.com/mishamyrt/perplexity-web-api-mcp), which is archived (read-only). The original MIT license and the copyright of Mikhael Khrustik are kept unchanged (see `LICENSE`). This fork is used locally by its owner and is not affiliated with Perplexity AI. Secrets live in a gitignored `.env.local`, never in this repository.
+
 <p>
     <a href="https://cursor.com/en/install-mcp?name=perplexity-web&config=eyJ0eXBlIjoic3RkaW8iLCJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsInBlcnBsZXhpdHktd2ViLWFwaS1tY3AiXSwiZW52Ijp7IlBFUlBMRVhJVFlfU0VTU0lPTl9UT0tFTiI6IiIsIlBFUlBMRVhJVFlfQ1NSRl9UT0tFTiI6IiJ9fQ==" target="_blank">
         <img src="https://custom-icon-badges.demolab.com/badge/Install_in_Cursor-000000?style=for-the-badge&logo=cursor-ai-white" alt="Install in Cursor">
